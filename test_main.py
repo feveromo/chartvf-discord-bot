@@ -439,8 +439,14 @@ async def test_crypto_listing_lets_stocks_and_indexes_win() -> None:
         + ["Y|LINK|Interlink Electronics|Q|Q", "Y|BTC|Grayscale Bitcoin Mini Trust|P| "]
     )
 
-    def route(url: str, _params: dict[str, Any] | None) -> FakeResponse:
+    def route(url: str, params: dict[str, Any] | None) -> FakeResponse:
         if url.endswith("/exchangeInfo"):
+            # Unfiltered, the listing is 18 MB and stays in the bot's memory.
+            assert params == {
+                "permissions": "SPOT",
+                "symbolStatus": "TRADING",
+                "showPermissionSets": "false",
+            }
             symbols = [
                 {"baseAsset": base, "quoteAsset": "USDT", "status": "TRADING"}
                 for base in ("BTC", "XLM", "LINK", "SPX")

@@ -126,7 +126,13 @@ async def _fetch_crypto_listing(
         request_json(
             session,
             f"{BINANCE_SPOT_BASE_URL}/api/v3/exchangeInfo",
-            params={"permissions": "SPOT"},
+            # The unfiltered listing is 18 MB of JSON, and parsing it left the bot
+            # holding about 80 MB for good. These filters cut it to 2.5 MB.
+            params={
+                "permissions": "SPOT",
+                "symbolStatus": "TRADING",
+                "showPermissionSets": "false",
+            },
         ),
         request_json(
             session, f"{OKX_BASE_URL}/api/v5/public/instruments", params={"instType": "SWAP"}
