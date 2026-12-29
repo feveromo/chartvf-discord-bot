@@ -1,8 +1,10 @@
 import asyncio
+import ftplib
 import json
 import time
 from collections.abc import Callable
 from typing import Any, cast
+from unittest.mock import patch
 
 import aiohttp
 
@@ -458,24 +460,27 @@ async def test_crypto_listing_lets_stocks_and_indexes_win() -> None:
             return FakeResponse(200, {"code": "0", "data": instruments})
         if url.endswith("/currencies"):
             return FakeResponse(200, [{"id": "XLM", "name": "Stellar"}])
-        return FakeResponse(200, stock_file)
+        raise AssertionError(f"Unexpected provider URL: {url}")
 
     session, _fake = session_for(route)
-    tickers, names = await _fetch_crypto_listing(session)
+    with patch("crypto._download_us_stock_file", return_value=stock_file):
+        tickers, names = await _fetch_crypto_listing(session)
     assert {"BTC", "XLM", "PEPE"} <= tickers
     assert not {"LINK", "SPX", "AAPLX", "S1"} & tickers
     assert names == {"XLM": "Stellar"}
 
-    def short_stock_file(url: str, params: dict[str, Any] | None) -> FakeResponse:
-        return FakeResponse(200, "header\nY|F|Ford|N|") if "nasdaqtrader" in url else route(url, params)
-
-    session, _fake = session_for(short_stock_file)
-    try:
-        await _fetch_crypto_listing(session)
-    except MarketDataProviderError:
-        pass
-    else:
-        raise AssertionError("an incomplete stock list must not replace the coin list")
+    for bad_download in (
+        "header\nY|F|Ford|N|",
+        ftplib.error_temp("421 Too many connections"),
+        TimeoutError(),
+    ):
+        # In a side_effect list, exceptions are raised and other values returned.
+        with patch("crypto._download_us_stock_file", side_effect=[bad_download]):
+            try:
+                await _fetch_crypto_listing(session)
+            except MarketDataProviderError:
+                continue
+        raise AssertionError("a failed or incomplete stock list must not replace the coin list")
 
 
 async def run_tests() -> None:

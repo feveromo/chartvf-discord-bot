@@ -5,6 +5,8 @@ Each falls back to the other, so a coin listed on either one charts.
 
 import asyncio
 import datetime as dt
+import ftplib
+import io
 import logging
 import time
 from typing import Any
@@ -43,8 +45,11 @@ OKX_PAGE_SIZE = 300
 OKX_UNKNOWN_INSTRUMENT = "51001"
 OKX_CRYPTO_CATEGORY = "1"  # OKX also lists stock and commodity perps.
 COINBASE_CURRENCIES_URL = "https://api.exchange.coinbase.com/currencies"
-# Every US-listed stock and ETF symbol, Nasdaq and NYSE alike.
-US_STOCK_SYMBOLS_URL = "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqtraded.txt"
+# Every US-listed stock and ETF symbol, Nasdaq and NYSE alike. The copy on
+# www.nasdaqtrader.com sits behind a bot wall that keeps blocking the bot.
+US_STOCK_SYMBOLS_HOST = "ftp.nasdaqtrader.com"
+US_STOCK_SYMBOLS_PATH = "SymbolDirectory/nasdaqtraded.txt"
+FTP_TIMEOUT_SECONDS = 15
 # A short file is a bad download. Trusting it would let coins shadow stocks.
 MIN_US_STOCK_SYMBOLS = 5000
 LISTING_REFRESH_SECONDS = 6 * 3600
@@ -97,11 +102,19 @@ def _pair_name(ticker: str) -> str:
     return f"{coin_names.get(ticker, ticker)} / TetherUS"
 
 
-async def _fetch_text(session: aiohttp.ClientSession, url: str) -> str:
-    async with session.get(url, headers={"Accept": "text/plain"}) as response:
-        if response.status != 200:
-            raise MarketDataHTTPError(response.status)
-        return await response.text()
+def _download_us_stock_file() -> str:
+    content = io.BytesIO()
+    with ftplib.FTP(US_STOCK_SYMBOLS_HOST, timeout=FTP_TIMEOUT_SECONDS) as ftp:
+        ftp.login()
+        ftp.retrbinary(f"RETR {US_STOCK_SYMBOLS_PATH}", content.write)
+    return content.getvalue().decode("utf-8", "replace")
+
+
+async def _fetch_us_stock_file() -> str:
+    try:
+        return await asyncio.to_thread(_download_us_stock_file)
+    except ftplib.all_errors as error:
+        raise MarketDataProviderError(f"US stock symbol list failed: {error!r}") from error
 
 
 async def _fetch_coin_names(session: aiohttp.ClientSession) -> dict[str, str]:
@@ -137,7 +150,7 @@ async def _fetch_crypto_listing(
         request_json(
             session, f"{OKX_BASE_URL}/api/v5/public/instruments", params={"instType": "SWAP"}
         ),
-        _fetch_text(session, US_STOCK_SYMBOLS_URL),
+        _fetch_us_stock_file(),
         _fetch_coin_names(session),
     )
     coins = {
@@ -171,7 +184,7 @@ async def refresh_crypto_listing(session: aiohttp.ClientSession) -> None:
         try:
             tickers, names = await _fetch_crypto_listing(session)
         except PROVIDER_ERRORS as error:
-            LOGGER.warning("crypto_listing outcome=error error_type=%s", type(error).__name__)
+            LOGGER.warning("crypto_listing outcome=error error=%r", error)
             delay = LISTING_RETRY_SECONDS
         else:
             crypto_tickers, coin_names = tickers, names or coin_names
