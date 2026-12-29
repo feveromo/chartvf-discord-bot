@@ -1,7 +1,7 @@
 """TradingView intraday candles over its public chart websocket.
 
-Used for futures (delayed continuous contracts) and as the stock fallback
-when Webull is unavailable (24-hour session candles).
+The stock fallback when Webull is unavailable (24-hour session candles). It
+can't serve CME futures: signed-out clients only get end-of-day bars for those.
 """
 
 import asyncio
@@ -30,19 +30,6 @@ WS_URL = "wss://data.tradingview.com/socket.io/websocket?from=chart%2F"
 WS_ORIGIN = "https://www.tradingview.com"
 RESPONSE_TIMEOUT_SECONDS = 10
 HISTORY_BARS = 400
-TRADINGVIEW_FUTURES_SYMBOLS = {
-    "ES": "CME_MINI:ES1!",
-    "MES": "CME_MINI:MES1!",
-    "NQ": "CME_MINI:NQ1!",
-    "MNQ": "CME_MINI:MNQ1!",
-    "YM": "CBOT_MINI:YM1!",
-    "MYM": "CBOT_MINI:MYM1!",
-    "RTY": "CME_MINI:RTY1!",
-    "M2K": "CME_MINI:M2K1!",
-    "CL": "NYMEX:CL1!",
-    "GC": "COMEX:GC1!",
-    "6E": "CME:6E1!",
-}
 # TradingView serves every intraday timeframe natively, in minutes.
 RESOLUTIONS = {
     code: str(timeframe.seconds // 60)
@@ -101,11 +88,7 @@ def _store_bars(params: list[Any], series: dict[str, dict[int, ChartRow]]) -> No
             rows_by_epoch[int(epoch)] = ChartRow(int(epoch), open_, high, low, close, volume or 0.0)
 
 
-def _previous_close(
-    last_epoch: int, daily_rows: list[ChartRow], futures: bool
-) -> float | None:
-    if futures:
-        return daily_rows[-2].close if len(daily_rows) > 1 else None
+def _previous_close(last_epoch: int, daily_rows: list[ChartRow]) -> float | None:
     # During the regular session today's daily bar is still forming, so compare
     # with yesterday's close; outside it, with the latest regular close.
     if is_regular_session(last_epoch) and len(daily_rows) > 1:
@@ -132,13 +115,9 @@ async def _fetch_tradingview_chart_data(
     session: aiohttp.ClientSession,
     request: ChartRequest,
 ) -> ChartData:
-    symbol = (
-        TRADINGVIEW_FUTURES_SYMBOLS.get(request.ticker)
-        if request.futures
-        else request.ticker.replace("-", ".")
-    )
+    symbol = request.ticker.replace("-", ".")
     resolution = RESOLUTIONS.get(request.timeframe)
-    if symbol is None or resolution is None:
+    if resolution is None:
         raise NoChartData(f"No accurate intraday data found for `{request.ticker}`.")
 
     chart_session = f"cs_{secrets.token_hex(6)}"
@@ -156,10 +135,7 @@ async def _fetch_tradingview_chart_data(
         await send("set_auth_token", ["unauthorized_user_token"])
         await send("chart_create_session", [chart_session, ""])
         await send("switch_timezone", [chart_session, "Etc/UTC"])
-        await send(
-            "resolve_symbol",
-            [chart_session, "symbol_1", _symbol_spec(symbol, "regular" if request.futures else "24h")],
-        )
+        await send("resolve_symbol", [chart_session, "symbol_1", _symbol_spec(symbol, "24h")])
         await send(
             "create_series",
             [chart_session, "s1", "s1", "symbol_1", resolution, HISTORY_BARS, ""],
@@ -194,6 +170,13 @@ async def _fetch_tradingview_chart_data(
                             )
                     elif method == "symbol_error":
                         raise NoChartData(f"No chart data found for `{request.ticker}`.")
+                    elif method == "series_error":
+                        # No series_completed follows, so waiting would only time out.
+                        reason = params[3] if len(params) > 3 else "unknown"
+                        LOGGER.warning(
+                            "tradingview series_error ticker=%s reason=%s", request.ticker, reason
+                        )
+                        raise MarketDataProviderError("Market data provider refused the chart")
                     elif method in {"critical_error", "protocol_error"}:
                         raise MarketDataProviderError("Market data provider returned an error")
                     elif method == "timescale_update":
@@ -205,16 +188,13 @@ async def _fetch_tradingview_chart_data(
                         if series_id == "s1" and not daily_requested:
                             # Swap the finished series for 3 regular-session daily bars.
                             await send("remove_series", [chart_session, "s1"])
-                            daily_symbol = "symbol_1"
-                            if not request.futures:
-                                daily_symbol = "symbol_daily"
-                                await send(
-                                    "resolve_symbol",
-                                    [chart_session, daily_symbol, _symbol_spec(symbol, "regular")],
-                                )
+                            await send(
+                                "resolve_symbol",
+                                [chart_session, "symbol_daily", _symbol_spec(symbol, "regular")],
+                            )
                             await send(
                                 "create_series",
-                                [chart_session, "d1", "d1", daily_symbol, "1D", 3, ""],
+                                [chart_session, "d1", "d1", "symbol_daily", "1D", 3, ""],
                             )
                             daily_requested = True
                 if completed == series.keys():
@@ -234,8 +214,7 @@ async def _fetch_tradingview_chart_data(
         rows=rows,
         last_close=rows[-1].close,
         last_time=rows[-1].epoch,
-        previous_close=_previous_close(rows[-1].epoch, daily_rows, request.futures),
-        market_label="TradingView delayed" if request.futures else "TradingView 24h",
-        futures=request.futures,
+        previous_close=_previous_close(rows[-1].epoch, daily_rows),
+        market_label="TradingView 24h",
         source_interval_seconds=TIMEFRAMES[request.timeframe].seconds,
     )

@@ -87,10 +87,11 @@ Binance blocks its futures API from US hosts, so the bot uses Binance spot only.
 
 ## Futures
 
-Futures use `;fut`/`;future`/`;futures`; `;f` remains Ford (`F`). Intraday charts for
-`ES`, `MES`, `NQ`, `MNQ`, `YM`, `MYM`, `RTY`, `M2K`, `CL`, `GC`, and `6E` use
-TradingView continuous-contract candles. CME/CBOT/NYMEX/COMEX data is delayed by the
-provider. Daily, weekly, monthly, and unmapped futures roots continue to use Yahoo data.
+Futures use `;fut`/`;future`/`;futures`; `;f` remains Ford (`F`). All futures charts use Yahoo
+continuous contracts, which run 10 minutes behind for CME/CBOT/NYMEX/COMEX. The `2h` and `4h`
+candles count from the 6 PM ET session open, like TradingView's. TradingView can't be the source:
+as of December 2026 it gives signed-out clients only end-of-day bars for these exchanges.
+
 ## Setup
 
 ```bash
@@ -144,7 +145,7 @@ Run them from an activated virtualenv so `pyright` picks up its packages.
 | `charting.py` | command parsing, timeframes, chart data model, PNG rendering |
 | `market_data.py` | picks the provider for each request |
 | `webull.py` | real-time stock intraday (REST + MQTT tick stream) |
-| `tradingview.py` | futures intraday and the stock intraday fallback |
+| `tradingview.py` | the stock intraday fallback |
 | `crypto.py` | OKX perpetuals and Binance spot |
-| `yahoo.py` | indexes, daily/weekly/monthly, unmapped futures |
+| `yahoo.py` | futures, indexes, daily/weekly/monthly |
 | `market_http.py` | shared HTTP session, retries, provider errors |

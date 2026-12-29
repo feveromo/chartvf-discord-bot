@@ -1,4 +1,4 @@
-"""Yahoo Finance charts: indexes, unmapped futures roots, and daily+ stock charts."""
+"""Yahoo Finance charts: indexes, futures, and daily+ stock charts."""
 
 import time
 from dataclasses import replace
@@ -57,6 +57,9 @@ YAHOO_INTERVALS = {
     "h": "60m",
     "h4": "4h",
 }
+# Yahoo's own 4h futures candles start at 4 PM ET instead of the 6 PM session
+# open, so those are built from hourly bars.
+FUTURES_INTERVALS = {code: name for code, name in YAHOO_INTERVALS.items() if code != "h4"}
 INTRADAY_RANGES = {
     "i1": "5d",
     "i2": "5d",
@@ -69,6 +72,9 @@ INTRADAY_RANGES = {
     "h2": "3mo",
     "h4": "1y",
 }
+# 5 days of 15-minute bars can't seed SMA200 in a holiday week, and 4h charts
+# don't need a year of hourly bars.
+FUTURES_INTRADAY_RANGES = {**INTRADAY_RANGES, "i15": "1mo", "h4": "3mo"}
 # Fetch enough history behind each visible range to seed SMA200.
 DAILY_SMA_FETCH_RANGES = {
     "": "2y",
@@ -103,9 +109,15 @@ def yahoo_chart_symbol(request: ChartRequest) -> str:
     )
 
 
+def _native_timeframe(request: ChartRequest) -> str:
+    supported = FUTURES_INTERVALS if request.futures else YAHOO_INTERVALS
+    return native_timeframe(request.timeframe, supported)
+
+
 def _chart_range(request: ChartRequest) -> str:
     if is_intraday(request.timeframe):
-        return INTRADAY_RANGES[request.timeframe]
+        ranges = FUTURES_INTRADAY_RANGES if request.futures else INTRADAY_RANGES
+        return ranges[request.timeframe]
     if request.timeframe == "w":
         return WEEKLY_SMA_FETCH_RANGES.get(request.date_range, "10y")
     return DAILY_SMA_FETCH_RANGES.get(request.date_range, "2y")
@@ -117,7 +129,7 @@ def yahoo_chart_url(
     chart_range: str | None = None,
     include_prepost: bool | None = None,
 ) -> str:
-    interval = YAHOO_INTERVALS[native_timeframe(request.timeframe, YAHOO_INTERVALS)]
+    interval = YAHOO_INTERVALS[_native_timeframe(request)]
     if include_prepost is None:
         include_prepost = not request.futures and is_intraday(request.timeframe)
     params = {
@@ -322,7 +334,6 @@ async def fetch_yahoo_chart_data(
         if intraday_quote is not None:
             quote = patch_close_only_latest_ohlc(quote, intraday_quote)
 
-    native = native_timeframe(request.timeframe, YAHOO_INTERVALS)
     data = ChartData(
         ticker=request.ticker,
         name=str(meta.get("shortName") or meta.get("longName") or request.ticker),
@@ -338,7 +349,9 @@ async def fetch_yahoo_chart_data(
         last_close=last,
         last_time=last_time,
         previous_close=previous,
+        # CME data on Yahoo runs 10 minutes behind.
+        market_label="Yahoo delayed" if request.futures and is_intraday(request.timeframe) else "",
         futures=request.futures,
-        source_interval_seconds=TIMEFRAMES[native].seconds,
+        source_interval_seconds=TIMEFRAMES[_native_timeframe(request)].seconds,
     )
     return aggregate_chart_data(data, request)

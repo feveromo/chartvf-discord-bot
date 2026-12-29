@@ -15,6 +15,7 @@ from crypto import (
 )
 from market_data import fetch_market_chart_data
 from market_http import MarketDataHTTPError, MarketDataProviderError, request_json
+from tradingview import fetch_tradingview_chart_data
 from webull import _resolution_cache
 
 
@@ -284,40 +285,37 @@ async def test_stock_intraday_uses_tradingview_24h_session() -> None:
     assert "symbol_daily" in sent
 
 
-async def test_futures_uses_tradingview_full_session_and_daily_reference() -> None:
-    intraday_rows = [
-        {"i": 2, "v": [1_780_001_800, 102.0, 104.0, 101.0, 103.0, 12.0]},
-        {"i": 0, "v": [1_780_000_000, 98.0, 101.0, 97.0, 100.0, 8.0]},
-        {"i": 1, "v": [1_780_000_900, 100.0, 103.0, 99.0, 102.0, 10.0]},
-    ]
-    daily_rows = [
-        {"i": 0, "v": [1_779_700_000, 94.0, 97.0, 93.0, 95.0, 1000.0]},
-        {"i": 1, "v": [1_779_786_400, 95.0, 99.0, 94.0, 98.0, 1200.0]},
-        {"i": 2, "v": [1_779_872_800, 98.0, 104.0, 97.0, 103.0, 200.0]},
-    ]
-    messages = tradingview_chart_messages(intraday_rows, daily_rows)
+async def test_futures_intraday_uses_yahoo_and_daily_reference() -> None:
+    intraday = yahoo_payload(closes=[6100.0, 6110.0], previous_close=6000.0)
+    daily = yahoo_payload(closes=[5980.0, 6050.0, 6110.0], previous_close=5980.0, interval="1d")
 
-    def unexpected_http(url: str, _params: dict[str, Any] | None) -> FakeResponse:
-        raise AssertionError(f"Unexpected HTTP request: {url}")
+    def route(url: str, _params: dict[str, Any] | None) -> FakeResponse:
+        assert "ES=F" in url, url
+        return FakeResponse(200, daily if "interval=1d" in url else intraday)
 
-    session, fake = session_for(unexpected_http, messages)
-    request = ChartRequest("ES", "i15", "15 min", futures=True)
-    data = await fetch_market_chart_data(session, request)
+    session, fake = session_for(route)
+    data = await fetch_market_chart_data(session, ChartRequest("ES", "i5", "5 min", futures=True))
+    assert data.previous_close == 6050.0
+    assert data.change == 60.0
+    assert data.futures
+    assert data.market_label == "Yahoo delayed"
+    assert len(fake.calls) == 2
+    assert not fake.websocket.sent
 
-    assert [row.epoch for row in data.rows] == [
-        1_780_000_000,
-        1_780_000_900,
-        1_780_001_800,
-    ]
-    assert [row.close for row in data.rows] == [100.0, 102.0, 103.0]
-    assert data.previous_close == 98.0
-    assert data.last_close == 103.0
-    assert data.change == 5.0
-    assert data.source_interval_seconds == 900
-    assert data.market_label == "TradingView delayed"
-    assert not fake.calls
-    assert any("CME_MINI:ES1!" in message for message in fake.websocket.sent)
-    assert any('"remove_series"' in message for message in fake.websocket.sent)
+
+async def test_tradingview_series_error_fails_without_waiting() -> None:
+    refused = tradingview_frame(
+        {"m": "series_error", "p": ["chart", "s1", "s1", "unsupported resolution: X, 60", "node"]}
+    )
+    # Anything read after the refusal means the bot kept waiting for candles.
+    session, fake = session_for(lambda _url, _params: FakeResponse(404, {}), [refused, refused])
+    try:
+        await fetch_tradingview_chart_data(session, ChartRequest("AMZN", "h", "hourly"))
+    except MarketDataProviderError:
+        pass
+    else:
+        raise AssertionError("a refused series must be a provider error")
+    assert len(fake.websocket.messages) == 1
 
 
 async def test_okx_is_primary_for_perp_and_uses_rolling_24h_change() -> None:
@@ -486,7 +484,8 @@ async def run_tests() -> None:
     await test_index_alias_uses_yahoo_previous_close_without_daily_fetch()
     await test_weekly_change_uses_previous_daily_close()
     await test_stock_intraday_uses_tradingview_24h_session()
-    await test_futures_uses_tradingview_full_session_and_daily_reference()
+    await test_futures_intraday_uses_yahoo_and_daily_reference()
+    await test_tradingview_series_error_fails_without_waiting()
     await test_okx_is_primary_for_perp_and_uses_rolling_24h_change()
     await test_ticker_failure_does_not_fake_candle_change()
     await test_binance_five_year_history_paginates_through_cutoff()

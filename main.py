@@ -65,7 +65,7 @@ Options can be in any order after the ticker.
 
 **Data**: bare commands show the latest 5-minute chart.
 Stock intraday: real-time Webull (pre/post market included), TradingView 24-hour fallback.
-Futures intraday: delayed TradingView continuous contracts.
+Futures: Yahoo continuous contracts, 10 minutes delayed.
 Crypto: every coin on Binance spot or OKX perps; OKX perp intraday, Binance spot history, rolling 24-hour change.
 """
 

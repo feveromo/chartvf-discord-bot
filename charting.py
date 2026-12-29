@@ -58,6 +58,7 @@ EXTENDED_SESSION_START = dt.time(4, 0)
 REGULAR_SESSION_START = dt.time(9, 30)
 REGULAR_SESSION_END = dt.time(16, 0)
 EXTENDED_SESSION_END = dt.time(20, 0)
+FUTURES_SESSION_START = dt.time(18, 0)
 EXTENDED_WICK_PCT_LIMIT = 0.004
 EXTENDED_WICK_RANGE_MULTIPLE = 3.0
 FUTURES_STALE_WICK_RANGE_MULTIPLE = 2.0
@@ -549,6 +550,14 @@ def _chart_rows(data: ChartData, request: ChartRequest) -> list[ChartRow]:
     return rows
 
 
+def _futures_session_start(epoch: int) -> int:
+    local = dt.datetime.fromtimestamp(epoch, dt.timezone.utc).astimezone(MARKET_TIME_ZONE)
+    date = local.date()
+    if local.time() < FUTURES_SESSION_START:
+        date -= dt.timedelta(days=1)
+    return int(dt.datetime.combine(date, FUTURES_SESSION_START, MARKET_TIME_ZONE).timestamp())
+
+
 def aggregate_chart_data(data: ChartData, request: ChartRequest) -> ChartData:
     """Rebuild requested intraday bars from finer source bars (e.g. 3m from 1m)."""
     bucket_seconds = TIMEFRAMES[request.timeframe].seconds
@@ -562,7 +571,9 @@ def aggregate_chart_data(data: ChartData, request: ChartRequest) -> ChartData:
 
     buckets: list[ChartRow] = []
     for epoch, open_, high, low, close, volume in _chart_rows(data, request):
-        bucket_epoch = (epoch // bucket_seconds) * bucket_seconds
+        # Like TradingView, futures candles count from the 6 PM ET session open.
+        anchor = _futures_session_start(epoch) if request.futures else 0
+        bucket_epoch = epoch - (epoch - anchor) % bucket_seconds
         if not buckets or buckets[-1][0] != bucket_epoch:
             buckets.append(ChartRow(bucket_epoch, open_, high, low, close, volume))
             continue

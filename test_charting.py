@@ -226,6 +226,8 @@ def test_charting_regressions() -> None:
     assert "range=1y" in yahoo_chart_url(ChartRequest("AMD", "h4", "4 hour"))
     assert "includePrePost=true" in yahoo_chart_url(ChartRequest("AMD", "h4", "4 hour"))
     assert "range=3mo" in yahoo_chart_url(ChartRequest("ES", "h2", "2 hour", futures=True))
+    es_h4_url = yahoo_chart_url(ChartRequest("ES", "h4", "4 hour", futures=True))
+    assert "interval=60m" in es_h4_url and "range=3mo" in es_h4_url
     assert "range=2y" in yahoo_chart_url(ChartRequest("AMD", "d", "daily"))
     for ticker, yahoo_symbol in YAHOO_SYMBOL_ALIASES.items():
         assert yahoo_symbol in yahoo_chart_url(ChartRequest(ticker, "d", "daily"))
@@ -588,6 +590,24 @@ def test_charting_regressions() -> None:
     assert [row.low for row in stock_aggregated.rows] == [9.0, 12.0]
     assert [row.close for row in stock_aggregated.rows] == [12.5, 13.5]
     assert [row.volume for row in stock_aggregated.rows] == [6.0, 4.0]
+    # 2h/4h futures candles count from the 6 PM ET open, in winter and summer.
+    for month in (1, 7):
+        session_open = dt.datetime(2026, month, 12, 18, 0, tzinfo=MARKET_TIME_ZONE)
+        hours = [int(session_open.timestamp()) + 3600 * i for i in range(23)]
+        for timeframe, label, starts in (
+            ("h2", "2 hour", [18, 20, 22, 0, 2, 4, 6, 8, 10, 12, 14, 16]),
+            ("h4", "4 hour", [18, 22, 2, 6, 10, 14]),
+        ):
+            session_bars = aggregate_yahoo_chart_data({
+                "ticker": "ES",
+                "date": hours,
+                **{key: [10.0] * 23 for key in ("open", "high", "low", "close", "volume")},
+                "sourceIntervalSeconds": 3600,
+            }, ChartRequest("ES", timeframe, label, futures=True))
+            assert [
+                dt.datetime.fromtimestamp(row.epoch, MARKET_TIME_ZONE).hour
+                for row in session_bars.rows
+            ] == starts
     assert parse_chart_command(";fut 6e") == ChartRequest("6E", "i5", "5 min", futures=True)
     sample_png = render_price_chart_png({
         "ticker": "ES",
